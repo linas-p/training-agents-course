@@ -32,6 +32,9 @@ session and reports the mean fraction of tests passed. Each model is served with
 turn, so the comparison is one number per model. With several models, the `[compare]` lines
 at the end compare every two of them problem by problem (paired differences, with a 95%
 bootstrap interval over problems).
+
+On a DGX Spark, `uv run scripts/unit1/evaluate.py` from the repo root uses the same flags.
+See SPARK.md. HF Jobs is unchanged.
 """
 
 import argparse
@@ -84,6 +87,22 @@ TOOLS = [
         },
     }
 ]
+
+
+def load_spark():
+    """DGX Spark helpers when this repo is checked out. HF Jobs uploads one file, so this returns None there."""
+    import sys
+    from pathlib import Path
+
+    helper = Path(__file__).resolve().parents[1] / "local_spark.py"
+    if not helper.is_file():
+        return None
+    folder = str(helper.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import local_spark
+
+    return local_spark
 
 
 def env_without_secrets() -> dict[str, str]:
@@ -150,7 +169,24 @@ def start_local_env(max_sessions: int, port: int = 8001) -> tuple[str, subproces
             return url, server
         except Exception:
             continue
+    server.terminate()
     raise RuntimeError("the local coding environment server never came up")
+
+
+def stop_local_env(server: subprocess.Popen | None) -> None:
+    """Stop a coding-env server this process started.
+
+    A Hugging Face Job exits with its container. A local run has to free port 8001
+    or the next exercise cannot bind it.
+    """
+    if server is None or server.poll() is not None:
+        return
+    server.terminate()
+    try:
+        server.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait(timeout=15)
 
 
 def parse_args() -> argparse.Namespace:
@@ -279,6 +315,10 @@ def evaluate_model(model: str, problems: list, args: argparse.Namespace) -> list
         cmd += ["--tokenizer", args.tokenizer]
     if args.hf_overrides:
         cmd += ["--hf-overrides", args.hf_overrides]
+    spark = load_spark()
+    if spark:
+        spark.prepare_process()
+        cmd += spark.serve_args(model, max_model_len_set=args.max_model_len is not None)
     server_log = open("vllm_server.log", "w")
     # FlashInfer's sampler and DeepGEMM (used on H100/H200) need extra CUDA tooling that the
     # default HF Jobs image doesn't ship. vLLM's defaults without them work everywhere.
@@ -383,8 +423,16 @@ def compare(results: dict[str, dict[int, float]], seed: int = 0) -> None:
 
 def main() -> None:
     args = parse_args()
+    env_server = None
     if args.env_url == "local":
-        args.env_url, _env_server = start_local_env(max_sessions=args.concurrency)
+        args.env_url, env_server = start_local_env(max_sessions=args.concurrency)
+    try:
+        _evaluate(args)
+    finally:
+        stop_local_env(env_server)
+
+
+def _evaluate(args: argparse.Namespace) -> None:
     test = load_problems(args.problem_set)
     print(f"[eval] problem set: {args.problem_set} ({len(test)} problems)", flush=True)
     test = test.sort("task_id").select(range(0, len(test), args.stride))

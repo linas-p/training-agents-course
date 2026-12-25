@@ -45,6 +45,10 @@ Or run the whole comparison in one job, with no token at all: both trainings (fi
 whole episodes), then Unit 5's evaluation of the base model and both students on the same tasks,
 with its paired [compare] lines. Nothing leaves the job but the log.
 
+On a DGX Spark the same script runs with `uv run`, but the data-analysis server must be root
+so each session can drop to its own user. See SPARK.md. `--experiment` needs
+`scripts/unit5/evaluate_data.py`, which is not in every checkout. HF Jobs is unchanged.
+
     hf jobs uv run \
       --flavor a100-large \
       --timeout 8h \
@@ -79,6 +83,22 @@ import time
 import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
+
+def load_spark():
+    """DGX Spark helpers when this repo is checked out. HF Jobs uploads one file, so this returns None there."""
+    import sys
+    from pathlib import Path
+
+    helper = Path(__file__).resolve().parents[1] / "local_spark.py"
+    if not helper.is_file():
+        return None
+    folder = str(helper.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import local_spark
+
+    return local_spark
+
 
 from data_analysis_env import CallToolAction, DataAnalysisEnv, extract_answer
 from data_analysis_env.answers import _ANSWER_LINE, _clean
@@ -885,6 +905,14 @@ def train(args: argparse.Namespace) -> None:
     from datasets import Dataset
 
     from trl import DistillationConfig
+
+    spark = load_spark()
+    if spark:
+        spark.cap_cuda_cache()
+        # 0.25 is the course default, chosen for an 80 GB A100. Rescale that one value to the
+        # same number of GiB. An explicit --vllm-gpu-memory-utilization is left as written.
+        if args.vllm_gpu_memory_utilization == 0.25:
+            args.vllm_gpu_memory_utilization = spark.colocate_utilization(0.25)
 
     print(f"[env] {DATA_ANALYSIS_ENV}", flush=True)
     env_url, env_server = start_data_analysis_env(max_sessions=2 * args.prompts_per_step + 32, max_file_mb=MAX_FILE_BYTES / 2**20)

@@ -32,8 +32,21 @@ Units 0 to 4 are out now, Units 5 to 7 are coming soon.
 
 - `units/en/`: course pages (`.mdx`) and `_toctree.yml`
 - `scripts/unitN/`: the scripts each hands-on runs on HF Jobs, with pinned versions
+- `scripts/local_spark.py`, `scripts/spark/`: local NVIDIA DGX Spark launchers ([SPARK.md](SPARK.md))
 - `tests/`: checks that the copies of shared code in the scripts stay identical
 - `.github/workflows/`: documentation build with [doc-builder](https://github.com/huggingface/doc-builder), and the tests on every pull request
+
+## Run the exercises on an NVIDIA DGX Spark
+
+The hands-on commands in the course launch Hugging Face Jobs on a discrete L4, A100 or H200. On an NVIDIA DGX Spark (GB10, 128 GB unified memory) the same scripts run on the machine. [SPARK.md](SPARK.md) is the tutorial. The short form is:
+
+```bash
+./scripts/spark/run.sh check
+./scripts/spark/run.sh unit1-smoke
+./scripts/spark/run.sh unit1
+```
+
+`./scripts/spark/run.sh` with no arguments lists every exercise: the Unit 1 baseline, trace generation, SFT, distillation, GRPO and the evaluations.
 
 ## Preview locally
 

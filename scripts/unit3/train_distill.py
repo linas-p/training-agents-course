@@ -27,6 +27,9 @@ hf jobs uv run \
   scripts/unit3/train_distill.py \
   --push-to <you>/qwen3-1.7b-distill \
   --trackio-space-id <you>/training-agents-course-trackio
+
+On a DGX Spark, `uv run scripts/unit3/train_distill.py` from the repo root. Without --push-to
+the model stays in --output-dir. See SPARK.md. HF Jobs is unchanged.
 """
 
 import argparse
@@ -38,6 +41,22 @@ os.environ.setdefault("VLLM_USE_DEEP_GEMM", "0")
 
 from datasets import concatenate_datasets, load_dataset
 from trl import DistillationConfig, DistillationTrainer
+
+
+def load_spark():
+    """DGX Spark helpers when this repo is checked out. HF Jobs uploads one file, so this returns None there."""
+    import sys
+    from pathlib import Path
+
+    helper = Path(__file__).resolve().parents[1] / "local_spark.py"
+    if not helper.is_file():
+        return None
+    folder = str(helper.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import local_spark
+
+    return local_spark
 
 TASK_TEMPLATE = """You are an expert Python programmer solving a task inside a live Python session.
 
@@ -73,6 +92,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--push-to", type=str, default=None, help="Private Hub repo for the trained model.")
     parser.add_argument("--trackio-space-id", type=str, default=None, help="Trackio Space for the training curves (created private, like the model repo). Off if not set.")
     parser.add_argument("--run-name", type=str, default="unit3-distill", help="Name of this run in Trackio.")
+    parser.add_argument("--output-dir", type=str, default=None, help="Where to write the model. Default: <model name>-distill.")
     return parser.parse_args()
 
 
@@ -104,6 +124,11 @@ def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
 
 def main() -> None:
     args = parse_args()
+    spark = load_spark()
+    if spark:
+        spark.cap_cuda_cache()
+    vllm_util = spark.colocate_utilization(0.25) if spark else 0.25
+    output_dir = args.output_dir or (args.model.split("/")[-1].lower() + "-distill")
 
     # Same training problems as Units 2, 4 and 5: MBPP `full` train + validation.
     dataset = concatenate_datasets(
@@ -124,13 +149,13 @@ def main() -> None:
         train_dataset=dataset,
         tools=[run_python],
         args=DistillationConfig(
-            output_dir=args.model.split("/")[-1].lower() + "-distill",
+            output_dir=output_dir,
             model_init_kwargs={"dtype": "bfloat16"},
             teacher_model_init_kwargs={"dtype": "bfloat16"},
             max_tool_calling_iterations=0,
             chat_template_kwargs={"enable_thinking": False},
             use_vllm=True,
-            vllm_gpu_memory_utilization=0.25,
+            vllm_gpu_memory_utilization=vllm_util,
             gradient_accumulation_steps=4,
             learning_rate=args.learning_rate,
             max_steps=args.max_steps,
@@ -150,6 +175,11 @@ def main() -> None:
         trainer.push_to_hub(tags=["training-agents-course"])
         make_servable_by_vllm(args.push_to, base_model=args.model)
         print(f"[distill] pushed to {args.push_to} (private)", flush=True)
+    else:
+        trainer.save_model(output_dir)
+        if getattr(trainer, "processing_class", None) is not None:
+            trainer.processing_class.save_pretrained(output_dir)
+        print(f"[distill] saved to {output_dir}", flush=True)
 
 
 if __name__ == "__main__":

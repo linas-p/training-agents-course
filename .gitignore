@@ -11,6 +11,11 @@ build/
 # Rendered diagrams are served from the course-images dataset
 diagrams/*/preview/
 diagrams/interactive/site/
+# Local DGX Spark runs (SPARK.md)
+outputs/
+vllm_server.log
+data_analysis_env_server.log
+
 # Final certificate task files hold gold answers: never commit them
 spaces/final-certificate/**/tasks.jsonl
 spaces/final-certificate/standin/

@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Launch the course exercises on an NVIDIA DGX Spark (GB10).
+# Write-up and the same commands without this wrapper: SPARK.md
+#
+#   ./scripts/spark/run.sh check
+#   ./scripts/spark/run.sh unit1-smoke
+#   ./scripts/spark/run.sh unit1
+#
+# Extra arguments are appended to the underlying uv command.
+# HF_USER, when set, is only used by the targets that push (none of the defaults push).
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+export UV_PYTHON="${UV_PYTHON:-3.12}"
+OUT="${OUT:-$ROOT/outputs}"
+mkdir -p "$OUT"
+
+usage() {
+  cat <<EOF
+Usage: ./scripts/spark/run.sh <target> [extra args passed to the script]
+
+Targets:
+  check                 PyTorch bf16 matmul, then a vLLM import
+  unit1-smoke           2 MBPP problems, 1 sample, Qwen3-1.7B
+  unit1                 full baseline (257 problems x 3 samples)
+  unit1-thinking        baseline with thinking on, 1 sample
+  unit1-retention       GSM8K retention on the base model (500 problems)
+  unit2-traces-smoke    1 training problem, Qwen3-32B teacher
+  unit2-traces          full teacher traces, saved to outputs/mbpp-teacher-traces
+  unit2-sft-smoke       1 optimizer step on the published traces
+  unit2-sft             2 epochs on the published traces
+  unit2-sft-local       2 epochs on outputs/mbpp-teacher-traces
+  unit2-sft-1epoch      1 epoch, separate output directory
+  unit2-eval            base model vs outputs/unit2-sft
+  unit3-distill-smoke   1 distillation step
+  unit3-distill         150 steps, Qwen3-8B teacher, first turn
+  unit3-eval            base model vs outputs/unit3-distill
+  unit3-distill-env     whole-episode distillation, 150 steps
+  unit3-data-first      data-analysis distillation, first turn (asks for sudo)
+  unit3-data-episodes   data-analysis distillation, whole episodes (asks for sudo)
+  unit4-grpo-smoke      1 GRPO step
+  unit4-grpo            150 GRPO steps from Qwen3-1.7B
+  unit4-sft-grpo        150 GRPO steps from outputs/unit2-sft
+  unit4-eval            base model vs outputs/unit4-grpo
+  unit4-retention       GSM8K on the base model and outputs/unit4-grpo
+
+Environment:
+  UV_PYTHON   interpreter for uv (default 3.12)
+  OUT         directory for datasets and checkpoints (default ./outputs)
+  SPARK_VLLM_GPU_MEMORY_UTILIZATION   override the Spark memory fraction
+  SPARK_VLLM_ATTENTION_BACKEND       vLLM attention backend (default TRITON_ATTN; auto leaves vLLM's choice)
+  SPARK_VLLM_EXTRA_ARGS               extra arguments for vllm serve, such as --enforce-eager
+EOF
+}
+
+run() {
+  echo "+ uv run $*"
+  uv run "$@"
+}
+
+target="${1:-}"
+if [[ -z "$target" || "$target" == "-h" || "$target" == "--help" ]]; then
+  usage
+  exit 0
+fi
+shift
+
+case "$target" in
+  check)
+    run scripts/spark/check_torch.py
+    run scripts/spark/check_vllm.py
+    ;;
+  unit1-smoke)
+    run scripts/unit1/evaluate.py \
+      --models Qwen/Qwen3-1.7B \
+      --num-problems 2 --num-samples 1 --print-samples 1 \
+      "$@"
+    ;;
+  unit1)
+    run scripts/unit1/evaluate.py \
+      --models Qwen/Qwen3-1.7B \
+      --num-samples 3 \
+      "$@"
+    ;;
+  unit1-thinking)
+    run scripts/unit1/evaluate.py \
+      --models Qwen/Qwen3-1.7B \
+      --num-samples 1 --enable-thinking --max-tokens 8192 \
+      "$@"
+    ;;
+  unit1-retention)
+    run scripts/unit1/evaluate_retention.py \
+      --models Qwen/Qwen3-1.7B \
+      "$@"
+    ;;
+  unit2-traces-smoke)
+    run scripts/unit2/generate_traces.py \
+      --teacher Qwen/Qwen3-32B \
+      --num-problems 1 --samples-per-problem 1 \
+      --output "$OUT/mbpp-teacher-traces-smoke" \
+      "$@"
+    ;;
+  unit2-traces)
+    run scripts/unit2/generate_traces.py \
+      --teacher Qwen/Qwen3-32B \
+      --samples-per-problem 4 \
+      --output "$OUT/mbpp-teacher-traces" \
+      "$@"
+    ;;
+  unit2-sft-smoke)
+    run scripts/unit2/train_sft.py \
+      --dataset training-agents-course/mbpp-teacher-traces \
+      --output-dir "$OUT/unit2-sft-smoke" \
+      --max-steps 1 --run-name unit2-sft-smoke \
+      "$@"
+    ;;
+  unit2-sft)
+    run scripts/unit2/train_sft.py \
+      --dataset training-agents-course/mbpp-teacher-traces \
+      --output-dir "$OUT/unit2-sft" \
+      --run-name unit2-sft \
+      "$@"
+    ;;
+  unit2-sft-local)
+    run scripts/unit2/train_sft.py \
+      --dataset "$OUT/mbpp-teacher-traces" \
+      --output-dir "$OUT/unit2-sft" \
+      --run-name unit2-sft \
+      "$@"
+    ;;
+  unit2-sft-1epoch)
+    run scripts/unit2/train_sft.py \
+      --dataset training-agents-course/mbpp-teacher-traces \
+      --output-dir "$OUT/unit2-sft-1epoch" \
+      --epochs 1 --run-name sft-1-epoch \
+      "$@"
+    ;;
+  unit2-eval)
+    run scripts/unit1/evaluate.py \
+      --models Qwen/Qwen3-1.7B "$OUT/unit2-sft" \
+      --tokenizer Qwen/Qwen3-1.7B \
+      --num-samples 3 \
+      "$@"
+    ;;
+  unit3-distill-smoke)
+    run scripts/unit3/train_distill.py \
+      --output-dir "$OUT/unit3-distill-smoke" \
+      --max-steps 1 --run-name unit3-distill-smoke \
+      "$@"
+    ;;
+  unit3-distill)
+    run scripts/unit3/train_distill.py \
+      --output-dir "$OUT/unit3-distill" \
+      --run-name unit3-distill \
+      "$@"
+    ;;
+  unit3-eval)
+    run scripts/unit1/evaluate.py \
+      --models Qwen/Qwen3-1.7B "$OUT/unit3-distill" \
+      --tokenizer Qwen/Qwen3-1.7B \
+      --num-samples 3 \
+      "$@"
+    ;;
+  unit3-distill-env)
+    run scripts/unit3/train_distill_env.py \
+      --output-dir "$OUT/unit3-distill-env" \
+      --run-name unit3-distill-env \
+      "$@"
+    ;;
+  unit3-data-first|unit3-data-episodes)
+    if [[ "$target" == "unit3-data-first" ]]; then
+      flags=(--first-turn --output-dir "$OUT/unit3-distill-data-first" --run-name unit3-distill-data-first-turn)
+    else
+      flags=(--output-dir "$OUT/unit3-distill-data-episodes" --run-name unit3-distill-data-env)
+    fi
+    echo "+ sudo -E uv run scripts/unit3/train_distill_data.py ${flags[*]} $*"
+    echo "The data-analysis server drops each session to its own user, so this target runs as root."
+    sudo -E env \
+      PATH="$PATH" \
+      HOME="$HOME" \
+      UV_PYTHON="$UV_PYTHON" \
+      UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/uv-cache-spark}" \
+      uv run scripts/unit3/train_distill_data.py \
+      "${flags[@]}" \
+      "$@"
+    ;;
+  unit4-grpo-smoke)
+    run scripts/unit4/train_grpo.py \
+      --output-dir "$OUT/unit4-grpo-smoke" \
+      --max-steps 1 --run-name unit4-grpo-smoke \
+      "$@"
+    ;;
+  unit4-grpo)
+    run scripts/unit4/train_grpo.py \
+      --output-dir "$OUT/unit4-grpo" \
+      --run-name unit4-grpo \
+      "$@"
+    ;;
+  unit4-sft-grpo)
+    run scripts/unit4/train_grpo.py \
+      --model "$OUT/unit2-sft" \
+      --output-dir "$OUT/unit4-sft-grpo" \
+      --run-name unit4-sft-grpo \
+      "$@"
+    ;;
+  unit4-eval)
+    run scripts/unit1/evaluate.py \
+      --models Qwen/Qwen3-1.7B "$OUT/unit4-grpo" \
+      --tokenizer Qwen/Qwen3-1.7B \
+      --num-samples 3 \
+      "$@"
+    ;;
+  unit4-retention)
+    run scripts/unit1/evaluate_retention.py \
+      --models Qwen/Qwen3-1.7B "$OUT/unit4-grpo" \
+      --tokenizer Qwen/Qwen3-1.7B \
+      "$@"
+    ;;
+  *)
+    echo "Unknown target: $target" >&2
+    usage
+    exit 1
+    ;;
+esac

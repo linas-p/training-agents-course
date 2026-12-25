@@ -31,6 +31,9 @@ hf jobs uv run \
   scripts/unit4/train_grpo.py \
   --push-to <you>/qwen3-1.7b-grpo \
   --trackio-space-id <you>/training-agents-course-trackio
+
+On a DGX Spark, `uv run scripts/unit4/train_grpo.py` from the repo root. Without --push-to
+the model stays in --output-dir. See SPARK.md. HF Jobs is unchanged.
 """
 
 import argparse
@@ -50,6 +53,22 @@ from datasets import concatenate_datasets, load_dataset
 from transformers import AutoTokenizer
 from coding_env import CodeAction, CodingEnv
 from trl import GRPOConfig, GRPOTrainer
+
+
+def load_spark():
+    """DGX Spark helpers when this repo is checked out. HF Jobs uploads one file, so this returns None there."""
+    import sys
+    from pathlib import Path
+
+    helper = Path(__file__).resolve().parents[1] / "local_spark.py"
+    if not helper.is_file():
+        return None
+    folder = str(helper.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import local_spark
+
+    return local_spark
 
 ENV_URL = "http://127.0.0.1:8001"
 # Rewards are scored this many at a time, one environment session each.
@@ -147,7 +166,24 @@ def start_local_env(max_sessions: int, port: int = 8001) -> tuple[str, subproces
             return url, server
         except Exception:
             continue
+    server.terminate()
     raise RuntimeError("the local coding environment server never came up")
+
+
+def stop_local_env(server: subprocess.Popen | None) -> None:
+    """Stop a coding-env server this process started.
+
+    A Hugging Face Job exits with its container. A local run has to free port 8001
+    or the next exercise cannot bind it.
+    """
+    if server is None or server.poll() is not None:
+        return
+    server.terminate()
+    try:
+        server.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait(timeout=15)
 
 
 def parse_args() -> argparse.Namespace:
@@ -159,6 +195,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--push-to", type=str, default=None, help="Private Hub repo for the trained model.")
     parser.add_argument("--trackio-space-id", type=str, default=None, help="Trackio Space for the training curves (created private, like the model repo). Off if not set.")
     parser.add_argument("--run-name", type=str, default="unit4-grpo", help="Name of this run in Trackio.")
+    parser.add_argument("--output-dir", type=str, default=None, help="Where to write the model. Default: <model name>-grpo.")
     return parser.parse_args()
 
 
@@ -240,8 +277,21 @@ def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
 
 def main() -> None:
     args = parse_args()
+    spark = load_spark()
+    if spark:
+        spark.cap_cuda_cache()
+    # 0.3 is GRPOConfig's default: 30% of an 80 GB A100. On a Spark that becomes the same GiB.
+    vllm_util = spark.colocate_utilization(0.3) if spark else 0.3
+    output_dir = args.output_dir or (args.model.split("/")[-1].lower() + "-grpo")
     # The coding environment runs the model's code for the reward, inside this job and without tokens.
-    _, _env_server = start_local_env(max_sessions=SCORING_THREADS)
+    _, env_server = start_local_env(max_sessions=SCORING_THREADS)
+    try:
+        _train(args, vllm_util, output_dir)
+    finally:
+        stop_local_env(env_server)
+
+
+def _train(args: argparse.Namespace, vllm_util: float, output_dir: str) -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.model)
 
     def to_prompt(row):
@@ -262,8 +312,9 @@ def main() -> None:
         reward_funcs=tests_reward,
         train_dataset=dataset,
         args=GRPOConfig(
-            output_dir=args.model.split("/")[-1].lower() + "-grpo",
+            output_dir=output_dir,
             use_vllm=True,
+            vllm_gpu_memory_utilization=vllm_util,
             num_generations=args.num_generations,
             per_device_train_batch_size=16,
             gradient_accumulation_steps=4,
@@ -285,6 +336,11 @@ def main() -> None:
         trainer.push_to_hub(tags=["training-agents-course"])
         make_servable_by_vllm(args.push_to, base_model=args.model)
         print(f"[grpo] pushed to {args.push_to} (private)", flush=True)
+    else:
+        trainer.save_model(output_dir)
+        if getattr(trainer, "processing_class", None) is not None:
+            trainer.processing_class.save_pretrained(output_dir)
+        print(f"[grpo] saved to {output_dir}", flush=True)
 
 
 if __name__ == "__main__":

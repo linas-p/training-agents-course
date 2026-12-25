@@ -31,6 +31,9 @@ the course's evaluation, and the answer counts as correct when its final number 
 reference answer. Each model is served with vLLM in turn. With several models, the `[compare]`
 lines at the end compare every two of them problem by problem (paired differences, with a 95%
 bootstrap interval over problems), as in evaluate.py.
+
+On a DGX Spark, `uv run scripts/unit1/evaluate_retention.py` from the repo root uses the same flags.
+See SPARK.md. HF Jobs is unchanged.
 """
 
 import argparse
@@ -45,6 +48,23 @@ from itertools import combinations
 
 from datasets import load_dataset
 from openai import OpenAI
+
+
+def load_spark():
+    """DGX Spark helpers when this repo is checked out. HF Jobs uploads one file, so this returns None there."""
+    import sys
+    from pathlib import Path
+
+    helper = Path(__file__).resolve().parents[1] / "local_spark.py"
+    if not helper.is_file():
+        return None
+    folder = str(helper.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import local_spark
+
+    return local_spark
+
 
 PROMPT_TEMPLATE = """Solve this math problem. Reason step by step, then give the final answer on the last line as "Answer: <number>".
 
@@ -118,6 +138,10 @@ def evaluate_model(model: str, problems: list, args: argparse.Namespace) -> list
     # model's tokenizer works for them.
     if args.tokenizer:
         cmd += ["--tokenizer", args.tokenizer]
+    spark = load_spark()
+    if spark:
+        spark.prepare_process()
+        cmd += spark.serve_args(model, max_model_len_set=True)
     server_log = open("vllm_server.log", "w")
     # FlashInfer's sampler and DeepGEMM (used on H100/H200) need extra CUDA tooling that the
     # default HF Jobs image doesn't ship. vLLM's defaults without them work everywhere.

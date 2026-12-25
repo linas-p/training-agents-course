@@ -31,6 +31,9 @@ hf jobs uv run \
   scripts/unit3/train_distill_env.py \
   --push-to <you>/qwen3-1.7b-distill-env \
   --trackio-space-id <you>/training-agents-course-trackio
+
+On a DGX Spark, `uv run scripts/unit3/train_distill_env.py` from the repo root. Without
+--push-to the model stays in --output-dir. See SPARK.md. HF Jobs is unchanged.
 """
 
 import argparse
@@ -47,6 +50,22 @@ os.environ.setdefault("VLLM_USE_DEEP_GEMM", "0")
 from coding_env import CodeAction, CodingEnv
 from datasets import concatenate_datasets, load_dataset
 from trl import DistillationConfig, DistillationTrainer
+
+
+def load_spark():
+    """DGX Spark helpers when this repo is checked out. HF Jobs uploads one file, so this returns None there."""
+    import sys
+    from pathlib import Path
+
+    helper = Path(__file__).resolve().parents[1] / "local_spark.py"
+    if not helper.is_file():
+        return None
+    folder = str(helper.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import local_spark
+
+    return local_spark
 
 ENV_URL = "http://127.0.0.1:8001"
 # One live session per episode: 8 prompts per device x 4 accumulation steps.
@@ -129,7 +148,24 @@ def start_local_env(max_sessions: int, port: int = 8001) -> tuple[str, subproces
             return url, server
         except Exception:
             continue
+    server.terminate()
     raise RuntimeError("the local coding environment server never came up")
+
+
+def stop_local_env(server: subprocess.Popen | None) -> None:
+    """Stop a coding-env server this process started.
+
+    A Hugging Face Job exits with its container. A local run has to free port 8001
+    or the next exercise cannot bind it.
+    """
+    if server is None or server.poll() is not None:
+        return
+    server.terminate()
+    try:
+        server.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait(timeout=15)
 
 
 class MBPPEnv:
@@ -213,6 +249,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--push-to", type=str, default=None, help="Private Hub repo for the trained model.")
     parser.add_argument("--trackio-space-id", type=str, default=None, help="Trackio Space for the training curves (created private, like the model repo). Off if not set.")
     parser.add_argument("--run-name", type=str, default="unit3-distill-env", help="Name of this run in Trackio.")
+    parser.add_argument("--output-dir", type=str, default=None, help="Where to write the model. Default: <model name>-distill-env.")
     return parser.parse_args()
 
 
@@ -242,9 +279,9 @@ def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
         )
 
 
-def build_config(args: argparse.Namespace) -> DistillationConfig:
+def build_config(args: argparse.Namespace, vllm_util: float, output_dir: str) -> DistillationConfig:
     return DistillationConfig(
-        output_dir=args.model.split("/")[-1].lower() + "-distill-env",
+        output_dir=output_dir,
         model_init_kwargs={"dtype": "bfloat16"},
         teacher_model_init_kwargs={"dtype": "bfloat16"},
         # Same limits as the course evaluation harness: at most six rounds of code run per episode
@@ -254,7 +291,7 @@ def build_config(args: argparse.Namespace) -> DistillationConfig:
         max_completion_length=4096,
         chat_template_kwargs={"enable_thinking": False},
         use_vllm=True,
-        vllm_gpu_memory_utilization=0.25,
+        vllm_gpu_memory_utilization=vllm_util,
         gradient_accumulation_steps=4,
         learning_rate=args.learning_rate,
         max_steps=args.max_steps,
@@ -272,9 +309,20 @@ def build_config(args: argparse.Namespace) -> DistillationConfig:
 
 def main() -> None:
     args = parse_args()
+    spark = load_spark()
+    if spark:
+        spark.cap_cuda_cache()
+    vllm_util = spark.colocate_utilization(0.25) if spark else 0.25
+    output_dir = args.output_dir or (args.model.split("/")[-1].lower() + "-distill-env")
     # The coding environment runs the student's code, inside this job and without tokens.
-    _, _env_server = start_local_env(max_sessions=MAX_SESSIONS)
+    _, env_server = start_local_env(max_sessions=MAX_SESSIONS)
+    try:
+        _train(args, vllm_util, output_dir)
+    finally:
+        stop_local_env(env_server)
 
+
+def _train(args: argparse.Namespace, vllm_util: float, output_dir: str) -> None:
     # Same training problems as Units 2, 4 and 5: MBPP `full` train + validation. The tests go to
     # the environment's reset, which keeps them for get_reward.
     dataset = concatenate_datasets(
@@ -296,13 +344,18 @@ def main() -> None:
         teacher_model=args.teacher,
         train_dataset=dataset,
         environment_factory=MBPPEnv,
-        args=build_config(args),
+        args=build_config(args, vllm_util, output_dir),
     )
     trainer.train()
     if args.push_to:
         trainer.push_to_hub(tags=["training-agents-course"])
         make_servable_by_vllm(args.push_to, base_model=args.model)
         print(f"[distill] pushed to {args.push_to} (private)", flush=True)
+    else:
+        trainer.save_model(output_dir)
+        if getattr(trainer, "processing_class", None) is not None:
+            trainer.processing_class.save_pretrained(output_dir)
+        print(f"[distill] saved to {output_dir}", flush=True)
 
 
 if __name__ == "__main__":

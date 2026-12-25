@@ -28,6 +28,9 @@ hf jobs uv run \
   --teacher Qwen/Qwen3-32B \
   --samples-per-problem 4 \
   --push-to <you>/mbpp-teacher-traces
+
+On a DGX Spark, the same script runs with `uv run` and can write the dataset to disk
+(`--output`) instead of the Hub. See SPARK.md. HF Jobs is unchanged.
 """
 
 import argparse
@@ -43,6 +46,23 @@ from datasets import Dataset, concatenate_datasets, load_dataset
 from openai import OpenAI
 
 from coding_env import CodeAction, CodingEnv
+
+
+def load_spark():
+    """DGX Spark helpers when this repo is checked out. HF Jobs uploads one file, so this returns None there."""
+    import sys
+    from pathlib import Path
+
+    helper = Path(__file__).resolve().parents[1] / "local_spark.py"
+    if not helper.is_file():
+        return None
+    folder = str(helper.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import local_spark
+
+    return local_spark
+
 
 TASK_TEMPLATE = """You are an expert Python programmer solving a task inside a live Python session.
 
@@ -136,7 +156,24 @@ def start_local_env(max_sessions: int, port: int = 8001) -> tuple[str, subproces
             return url, server
         except Exception:
             continue
+    server.terminate()
     raise RuntimeError("the local coding environment server never came up")
+
+
+def stop_local_env(server: subprocess.Popen | None) -> None:
+    """Stop a coding-env server this process started.
+
+    A Hugging Face Job exits with its container. A local run has to free port 8001
+    or the next exercise cannot bind it.
+    """
+    if server is None or server.poll() is not None:
+        return
+    server.terminate()
+    try:
+        server.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait(timeout=15)
 
 
 def parse_args() -> argparse.Namespace:
@@ -150,6 +187,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--concurrency", type=int, default=16)
     parser.add_argument("--push-to", type=str, default=None, help="Private Hub dataset to push the traces to.")
+    parser.add_argument("--output", type=str, default=None, help="Directory to save the traces with save_to_disk. For a local run, with or without --push-to.")
     parser.add_argument(
         "--first-turn-only",
         action="store_true",
@@ -258,14 +296,20 @@ def redact(messages: list[dict]) -> list[dict]:
 
 def main() -> None:
     args = parse_args()
+    env_server = None
     if args.env_url == "local":
-        args.env_url, _env_server = start_local_env(max_sessions=args.concurrency)
+        args.env_url, env_server = start_local_env(max_sessions=args.concurrency)
     problems = load_problems(args.num_problems)
     jobs = [p for p in problems for _ in range(args.samples_per_problem)]
 
     # FlashInfer's sampler and DeepGEMM need CUDA tooling the default HF Jobs image doesn't ship.
+    spark = load_spark()
+    if spark:
+        spark.prepare_process()
     env = {**os.environ, "VLLM_USE_FLASHINFER_SAMPLER": "0", "VLLM_USE_DEEP_GEMM": "0"}
     cmd = ["vllm", "serve", args.teacher, "--port", "8000", "--enable-auto-tool-choice", "--tool-call-parser", "hermes"]
+    if spark:
+        cmd += spark.serve_args(args.teacher, max_model_len_set=False)
     server_log = open("vllm_server.log", "w")
     server = subprocess.Popen(cmd, stdout=server_log, stderr=subprocess.STDOUT, env=env)
     client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
@@ -303,6 +347,7 @@ def main() -> None:
     finally:
         server.terminate()
         server.wait(timeout=60)
+        stop_local_env(env_server)
 
     if args.first_turn_only:
         # Off-policy counterpart of Unit 3's first-turn distillation: the teacher's first turn, unfiltered.
@@ -331,6 +376,11 @@ def main() -> None:
             raise RuntimeError("possible secret in the traces, not pushing")
         dataset.push_to_hub(args.push_to, private=True)
         print(f"[traces] pushed {len(dataset)} traces to {args.push_to} (private)", flush=True)
+    if args.output:
+        dataset.save_to_disk(args.output)
+        print(f"[traces] saved {len(dataset)} traces to {args.output}", flush=True)
+    elif not args.push_to:
+        print("[traces] not saved. Pass --output (a local directory) or --push-to (a Hub dataset).", flush=True)
 
 
 if __name__ == "__main__":

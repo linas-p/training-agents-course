@@ -22,19 +22,41 @@ hf jobs uv run \
   --dataset <you>/mbpp-teacher-traces \
   --push-to <you>/qwen3-1.7b-sft \
   --trackio-space-id <you>/training-agents-course-trackio
+
+On a DGX Spark, `uv run scripts/unit2/train_sft.py` from the repo root. `--dataset` may be a
+Hub id or a directory written by generate_traces.py --output. Without --push-to the model
+stays in --output-dir. See SPARK.md.
 """
 
 import argparse
+from pathlib import Path
 
-from datasets import load_dataset
+from datasets import load_dataset, load_from_disk
 from trl import SFTConfig, SFTTrainer
+
+
+def load_spark():
+    """DGX Spark helpers when this repo is checked out. HF Jobs uploads one file, so this returns None there."""
+    import sys
+
+    helper = Path(__file__).resolve().parents[1] / "local_spark.py"
+    if not helper.is_file():
+        return None
+    folder = str(helper.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import local_spark
+
+    return local_spark
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="SFT on teacher agent traces.")
     parser.add_argument("--model", type=str, default="Qwen/Qwen3-1.7B")
-    parser.add_argument("--dataset", type=str, required=True)
+    parser.add_argument("--dataset", type=str, required=True, help="Hub dataset id, or a local directory from generate_traces.py --output.")
+    parser.add_argument("--output-dir", type=str, default=None, help="Where to write the model. Default: <model name>-sft in the working directory.")
     parser.add_argument("--epochs", type=float, default=2)
+    parser.add_argument("--max-steps", type=int, default=None, help="Stop after this many optimizer steps. Default: train for --epochs.")
     parser.add_argument("--learning-rate", type=float, default=None, help="Defaults to 1e-5, or 1e-4 with --lora.")
     parser.add_argument("--lora", action="store_true", help="Train a LoRA adapter (r=16, all linear layers) and push the merged model.")
     parser.add_argument("--run-name", type=str, default="unit2-sft", help="Name of this run in Trackio.")
@@ -69,11 +91,25 @@ def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
         )
 
 
+def load_traces(dataset_id: str):
+    path = Path(dataset_id)
+    if path.is_dir():
+        loaded = load_from_disk(str(path))
+        if not hasattr(loaded, "column_names"):
+            loaded = loaded["train"]
+        return loaded
+    return load_dataset(dataset_id, split="train")
+
+
 def main() -> None:
     args = parse_args()
+    spark = load_spark()
+    if spark:
+        spark.cap_cuda_cache()
     if args.learning_rate is None:
         args.learning_rate = 1e-4 if args.lora else 1e-5
-    dataset = load_dataset(args.dataset, split="train").select_columns(["messages", "tools"])
+    output_dir = args.output_dir or (args.model.split("/")[-1].lower() + "-sft")
+    dataset = load_traces(args.dataset).select_columns(["messages", "tools"])
     # Render the traces with thinking off, as the agent runs at evaluation. The prompt then ends
     # with the empty thinking block, so it stays out of the loss like the rest of the prompt.
     dataset = dataset.map(lambda _: {"chat_template_kwargs": {"enable_thinking": False}})
@@ -90,9 +126,10 @@ def main() -> None:
         train_dataset=dataset,
         peft_config=peft_config,
         args=SFTConfig(
-            output_dir=args.model.split("/")[-1].lower() + "-sft",
+            output_dir=output_dir,
             assistant_only_loss=True,
             num_train_epochs=args.epochs,
+            max_steps=-1 if args.max_steps is None else args.max_steps,
             learning_rate=args.learning_rate,
             lr_scheduler_type="cosine",
             warmup_steps=0.05,  # a float is a fraction of the total steps (transformers v5)
@@ -121,6 +158,11 @@ def main() -> None:
         trainer.push_to_hub(tags=["training-agents-course"])
         make_servable_by_vllm(args.push_to, base_model=args.model)
         print(f"[sft] pushed to {args.push_to} (private)", flush=True)
+    else:
+        trainer.save_model(output_dir)
+        if trainer.processing_class is not None:
+            trainer.processing_class.save_pretrained(output_dir)
+        print(f"[sft] saved to {output_dir}", flush=True)
 
 
 if __name__ == "__main__":
