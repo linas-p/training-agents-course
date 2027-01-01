@@ -29,7 +29,9 @@ Targets:
   unit1-thinking        baseline with thinking on, 1 sample
   unit1-retention       GSM8K retention on the base model (500 problems)
   unit2-traces-smoke    1 training problem, Qwen3-32B teacher
+  unit2-traces-smoke-4bit  same smoke, 4-bit NVFP4 weights
   unit2-traces          full teacher traces, saved to outputs/mbpp-teacher-traces
+  unit2-traces-4bit     full traces with 4-bit NVFP4 weights, saved to outputs/mbpp-teacher-traces-4bit
   unit2-sft-smoke       1 optimizer step on the published traces
   unit2-sft             2 epochs on the published traces
   unit2-sft-local       2 epochs on outputs/mbpp-teacher-traces
@@ -108,6 +110,22 @@ case "$target" in
       --teacher Qwen/Qwen3-32B \
       --samples-per-problem 4 \
       --output "$OUT/mbpp-teacher-traces" \
+      "$@"
+    ;;
+  unit2-traces-smoke-4bit)
+    run scripts/unit2/generate_traces.py \
+      --teacher Qwen/Qwen3-32B \
+      --quantization 4bit \
+      --num-problems 1 --samples-per-problem 1 \
+      --output "$OUT/mbpp-teacher-traces-smoke-4bit" \
+      "$@"
+    ;;
+  unit2-traces-4bit)
+    run scripts/unit2/generate_traces.py \
+      --teacher Qwen/Qwen3-32B \
+      --quantization 4bit \
+      --samples-per-problem 4 \
+      --output "$OUT/mbpp-teacher-traces-4bit" \
       "$@"
     ;;
   unit2-sft-smoke)

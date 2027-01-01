@@ -43,6 +43,11 @@ def test_serve_caps_small_and_large_models(monkeypatch):
     assert large[large.index("--gpu-memory-utilization") + 1] == "0.62"
     assert large[large.index("--max-model-len") + 1] == "16384"
     assert large[large.index("--attention-backend") + 1] == "TRITON_ATTN"
+    packed = local_spark.serve_args(
+        "Qwen/Qwen3-32B", max_model_len_set=False, quantized_4bit=True
+    )
+    assert packed[packed.index("--gpu-memory-utilization") + 1] == "0.35"
+    assert packed[packed.index("--max-model-len") + 1] == "8192"
 
 
 def test_serve_respects_an_explicit_context_length(monkeypatch):

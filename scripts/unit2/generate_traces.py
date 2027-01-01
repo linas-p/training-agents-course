@@ -30,7 +30,9 @@ hf jobs uv run \
   --push-to <you>/mbpp-teacher-traces
 
 On a DGX Spark, the same script runs with `uv run` and can write the dataset to disk
-(`--output`) instead of the Hub. See SPARK.md. HF Jobs is unchanged.
+(`--output`) instead of the Hub. `--quantization 4bit` serves the same teacher with
+vLLM NVFP4 weight-only weights, which is the faster Qwen3-32B path on a GB10.
+See SPARK.md. The default stays bf16, so HF Jobs is unchanged.
 """
 
 import argparse
@@ -179,6 +181,16 @@ def stop_local_env(server: subprocess.Popen | None) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Collect teacher traces on MBPP training problems.")
     parser.add_argument("--teacher", type=str, required=True)
+    parser.add_argument(
+        "--quantization",
+        choices=("none", "4bit"),
+        default="none",
+        help=(
+            "Teacher weights. `none` is the checkpoint dtype (bf16 for Qwen/Qwen3-32B). "
+            "`4bit` quantizes that checkpoint at load with vLLM's nvfp4_weight_only "
+            "and is the faster Spark path for the 32B teacher."
+        ),
+    )
     parser.add_argument("--env-url", type=str, default="local", help="Coding environment URL, or `local` to start one inside the job (default).")
     parser.add_argument("--samples-per-problem", type=int, default=4)
     parser.add_argument("--num-problems", type=int, default=None, help="Limit the number of problems (smoke tests).")
@@ -309,7 +321,16 @@ def main() -> None:
     env = {**os.environ, "VLLM_USE_FLASHINFER_SAMPLER": "0", "VLLM_USE_DEEP_GEMM": "0"}
     cmd = ["vllm", "serve", args.teacher, "--port", "8000", "--enable-auto-tool-choice", "--tool-call-parser", "hermes"]
     if spark:
-        cmd += spark.serve_args(args.teacher, max_model_len_set=False)
+        cmd += spark.serve_args(
+            args.teacher,
+            max_model_len_set=False,
+            quantized_4bit=args.quantization == "4bit",
+        )
+    if args.quantization == "4bit":
+        # Pack the bf16 checkpoint to NVFP4 while it loads. Qwen3-32B is dense,
+        # so weight-only NVFP4 covers the linear layers. Activations stay bf16.
+        cmd += ["--quantization", "nvfp4_weight_only"]
+        print("[traces] teacher quantization: 4bit (nvfp4_weight_only)", flush=True)
     server_log = open("vllm_server.log", "w")
     server = subprocess.Popen(cmd, stdout=server_log, stderr=subprocess.STDOUT, env=env)
     client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")

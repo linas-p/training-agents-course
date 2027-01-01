@@ -216,12 +216,17 @@ def install_vllm_spark_defaults() -> None:
     vllm.LLM.__init__ = wrapped
 
 
-def serve_args(model: str, *, max_model_len_set: bool) -> list[str]:
-    """Extra ``vllm serve`` arguments. Empty on a discrete GPU, so HF Jobs is unchanged."""
+def serve_args(model: str, *, max_model_len_set: bool, quantized_4bit: bool = False) -> list[str]:
+    """Extra ``vllm serve`` arguments. Empty on a discrete GPU, so HF Jobs is unchanged.
+
+    ``quantized_4bit`` is a 32B-class teacher served as NVFP4 weights. Those
+    weights are about a quarter of the bf16 checkpoint, so the serve uses the
+    smaller memory budget instead of the bf16 32B one.
+    """
     if not unified_memory_gpu():
         return []
     total, avail = meminfo_gb()
-    large = _large_model(model)
+    large = _large_model(model) and not quantized_4bit
     forced = os.environ.get("SPARK_VLLM_GPU_MEMORY_UTILIZATION")
     if forced:
         frac = float(forced)
@@ -244,7 +249,7 @@ def serve_args(model: str, *, max_model_len_set: bool) -> list[str]:
         extra += ["--max-model-len", "16384" if large else "8192"]
     pool = frac * total if total else 0.0
     print(
-        f"[spark] vLLM serve {model}: --gpu-memory-utilization {frac:.2f} "
+        f"[spark] vLLM serve {model}{' 4-bit' if quantized_4bit else ''}: --gpu-memory-utilization {frac:.2f} "
         f"(about {pool:.0f} GiB; {avail:.0f} GiB available of {total:.0f} GiB)",
         flush=True,
     )

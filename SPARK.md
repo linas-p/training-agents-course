@@ -177,7 +177,7 @@ uv run scripts/unit2/train_sft.py \
 ./scripts/spark/run.sh unit2-sft-1epoch
 ```
 
-Generate the traces yourself. Qwen3-32B in bf16 needs a quiet machine. The dataset is saved with `save_to_disk`.
+Generate the traces yourself. Qwen3-32B in bf16 needs a quiet machine. `--quantization 4bit` keeps that same checkpoint and packs the weights to NVFP4 while vLLM loads them, which is the faster 32B path on this GB10. The dataset is saved with `save_to_disk`.
 
 ```bash
 uv run scripts/unit2/generate_traces.py \
@@ -202,6 +202,23 @@ uv run scripts/unit2/generate_traces.py \
 ```bash
 ./scripts/spark/run.sh unit2-traces-smoke
 ```
+
+The same run with 4-bit weights:
+
+```bash
+uv run scripts/unit2/generate_traces.py \
+  --teacher Qwen/Qwen3-32B \
+  --quantization 4bit \
+  --samples-per-problem 4 \
+  --output outputs/mbpp-teacher-traces-4bit
+```
+
+```bash
+./scripts/spark/run.sh unit2-traces-4bit
+./scripts/spark/run.sh unit2-traces-smoke-4bit
+```
+
+`4bit` is NVFP4 weight-only (`--quantization nvfp4_weight_only`). Activations stay bf16. Omit the flag to keep the course bf16 teacher. SFT reads either dataset the same way. Point `--dataset` at `outputs/mbpp-teacher-traces-4bit` when you train on the 4-bit traces.
 
 Train on that local directory:
 
@@ -396,7 +413,7 @@ uv run scripts/unit1/evaluate_retention.py \
 
 - **`vLLM server ... never came up`.** Read `vllm_server.log` in the working directory. The usual Spark cause is a memory fraction larger than the memory that is free right now. Lower `SPARK_VLLM_GPU_MEMORY_UTILIZATION` or free memory. The scripts already set `VLLM_USE_FLASHINFER_SAMPLER=0` and `VLLM_USE_DEEP_GEMM=0`, which is what the Jobs image needs and what works on this GPU. `cudaErrorUnsupportedPtxVersion` or `the provided PTX was compiled with an unsupported toolchain` means the attention kernel does not match this driver. Keep `SPARK_VLLM_ATTENTION_BACKEND=TRITON_ATTN` (the default on a Spark). `--enforce-eager` does not fix that error.
 - **The desktop freezes during startup.** Stop the run. A GB10 allocation can push the OS into swap because GPU memory is host memory. Keep `SPARK_PYTORCH_MEMORY_FRACTION` at `0.80` or lower, and do not raise the vLLM fraction until `free -h` shows a large `available` column.
-- **The 32B teacher does not fit.** Train on `training-agents-course/mbpp-teacher-traces` (`unit2-sft`). Generating traces is optional.
+- **The 32B teacher does not fit.** Use `unit2-traces-4bit` (`--quantization 4bit`), or train on `training-agents-course/mbpp-teacher-traces` (`unit2-sft`). Generating traces is optional.
 - **`refusing to start: the environment server must run as root`.** That is `train_distill_data.py`. Use `unit3-data-first` or `unit3-data-episodes`.
 - **A fine-tuned model scores far below the base model and its tool calls are broken.** Evaluate again with `--tokenizer Qwen/Qwen3-1.7B`.
 - **Package resolution fails after you edit a pin.** The headers pin the versions the course ran. vLLM 0.35 and the Unit 2 script want different PyTorch builds, on purpose, in different uv environments.
