@@ -7,7 +7,7 @@
 #   ./scripts/spark/run.sh unit1
 #
 # Extra arguments are appended to the underlying uv command.
-# HF_USER, when set, makes the full trace targets also push a private Hub dataset.
+# HF_USER, when set, makes the full trace and training targets also push a private Hub repo.
 # Extra arguments are still appended, so --push-to <you>/name overrides that.
 
 set -euo pipefail
@@ -38,24 +38,31 @@ Targets:
   unit2-sft-smoke       1 optimizer step on the published traces
   unit2-sft             2 epochs on the published traces
   unit2-sft-local       2 epochs on outputs/mbpp-teacher-traces
+  unit2-sft-4bit        2 epochs on outputs/mbpp-teacher-traces-4bit, saved to outputs/unit2-sft-4bit
   unit2-sft-1epoch      1 epoch, separate output directory
+  unit2-push-sft        upload outputs/unit2-sft to <HF_USER>/unit2-sft
+  unit2-push-sft-4bit   upload outputs/unit2-sft-4bit, or outputs/unit2-sft if that is the saved run
   unit2-eval            base model vs outputs/unit2-sft
   unit3-distill-smoke   1 distillation step
   unit3-distill         150 steps, Qwen3-8B teacher, first turn
+  unit3-push-distill    upload outputs/unit3-distill to <HF_USER>/unit3-distill
   unit3-eval            base model vs outputs/unit3-distill
   unit3-distill-env     whole-episode distillation, 150 steps
+  unit3-push-distill-env  upload outputs/unit3-distill-env to <HF_USER>/unit3-distill-env
   unit3-data-first      data-analysis distillation, first turn (asks for sudo)
   unit3-data-episodes   data-analysis distillation, whole episodes (asks for sudo)
   unit4-grpo-smoke      1 GRPO step
   unit4-grpo            150 GRPO steps from Qwen3-1.7B
   unit4-sft-grpo        150 GRPO steps from outputs/unit2-sft
+  unit4-push-grpo       upload outputs/unit4-grpo to <HF_USER>/unit4-grpo
+  unit4-push-sft-grpo   upload outputs/unit4-sft-grpo to <HF_USER>/unit4-sft-grpo
   unit4-eval            base model vs outputs/unit4-grpo
   unit4-retention       GSM8K on the base model and outputs/unit4-grpo
 
 Environment:
   UV_PYTHON   interpreter for uv (default 3.12)
   OUT         directory for datasets and checkpoints (default ./outputs)
-  HF_USER     Hub user. When set, unit2-traces and unit2-traces-4bit also pass --push-to
+  HF_USER     Hub user. When set, full trace and training targets also pass --push-to
   SPARK_VLLM_GPU_MEMORY_UTILIZATION   override the Spark memory fraction
   SPARK_VLLM_ATTENTION_BACKEND       vLLM attention backend (default TRITON_ATTN; auto leaves vLLM's choice)
   SPARK_VLLM_EXTRA_ARGS               extra arguments for vllm serve, such as --enforce-eager
@@ -67,9 +74,9 @@ run() {
   uv run "$@"
 }
 
-# Local trace targets always write --output. When HF_USER is set and the caller
-# did not already pass --push-to, also upload that dataset as a private Hub repo.
-push_traces_if_requested() {
+# Local targets always write the artifact. When HF_USER is set and the caller
+# did not already pass --push-to, also upload that artifact as a private Hub repo.
+push_if_requested() {
   local name="$1"
   shift
   local arg
@@ -126,7 +133,7 @@ case "$target" in
       "$@"
     ;;
   unit2-traces)
-    mapfile -t push_args < <(push_traces_if_requested mbpp-teacher-traces "$@")
+    mapfile -t push_args < <(push_if_requested mbpp-teacher-traces "$@")
     run scripts/unit2/generate_traces.py \
       --teacher Qwen/Qwen3-32B \
       --samples-per-problem 4 \
@@ -143,7 +150,7 @@ case "$target" in
       "$@"
     ;;
   unit2-traces-4bit)
-    mapfile -t push_args < <(push_traces_if_requested mbpp-teacher-traces-4bit "$@")
+    mapfile -t push_args < <(push_if_requested mbpp-teacher-traces-4bit "$@")
     run scripts/unit2/generate_traces.py \
       --teacher Qwen/Qwen3-32B \
       --quantization 4bit \
@@ -181,24 +188,73 @@ case "$target" in
       "$@"
     ;;
   unit2-sft)
+    mapfile -t push_args < <(push_if_requested unit2-sft "$@")
     run scripts/unit2/train_sft.py \
       --dataset training-agents-course/mbpp-teacher-traces \
       --output-dir "$OUT/unit2-sft" \
       --run-name unit2-sft \
+      "${push_args[@]}" \
       "$@"
     ;;
   unit2-sft-local)
+    mapfile -t push_args < <(push_if_requested unit2-sft "$@")
     run scripts/unit2/train_sft.py \
       --dataset "$OUT/mbpp-teacher-traces" \
       --output-dir "$OUT/unit2-sft" \
       --run-name unit2-sft \
+      "${push_args[@]}" \
+      "$@"
+    ;;
+  unit2-sft-4bit)
+    mapfile -t push_args < <(push_if_requested unit2-sft-4bit "$@")
+    run scripts/unit2/train_sft.py \
+      --dataset "$OUT/mbpp-teacher-traces-4bit" \
+      --output-dir "$OUT/unit2-sft-4bit" \
+      --run-name unit2-sft-4bit \
+      "${push_args[@]}" \
       "$@"
     ;;
   unit2-sft-1epoch)
+    mapfile -t push_args < <(push_if_requested unit2-sft-1epoch "$@")
     run scripts/unit2/train_sft.py \
       --dataset training-agents-course/mbpp-teacher-traces \
       --output-dir "$OUT/unit2-sft-1epoch" \
       --epochs 1 --run-name sft-1-epoch \
+      "${push_args[@]}" \
+      "$@"
+    ;;
+  unit2-push-sft|unit2-push-sft-4bit|unit3-push-distill|unit3-push-distill-env|unit4-push-grpo|unit4-push-sft-grpo)
+    case "$target" in
+      unit2-push-sft) name=unit2-sft ;;
+      unit2-push-sft-4bit)
+        if [[ -f "$OUT/unit2-sft-4bit/config.json" ]]; then
+          name=unit2-sft-4bit
+        else
+          name=unit2-sft
+        fi
+        ;;
+      unit3-push-distill) name=unit3-distill ;;
+      unit3-push-distill-env) name=unit3-distill-env ;;
+      unit4-push-grpo) name=unit4-grpo ;;
+      unit4-push-sft-grpo) name=unit4-sft-grpo ;;
+    esac
+    repo="${1:-}"
+    if [[ -z "$repo" ]]; then
+      if [[ -z "${HF_USER:-}" ]]; then
+        echo "Pass the Hub model id, or set HF_USER." >&2
+        exit 1
+      fi
+      if [[ "$target" == "unit2-push-sft-4bit" ]]; then
+        repo="$HF_USER/unit2-sft-4bit"
+      else
+        repo="$HF_USER/$name"
+      fi
+    else
+      shift
+    fi
+    run scripts/spark/push_model.py \
+      --model-dir "$OUT/$name" \
+      --push-to "$repo" \
       "$@"
     ;;
   unit2-eval)
@@ -215,9 +271,11 @@ case "$target" in
       "$@"
     ;;
   unit3-distill)
+    mapfile -t push_args < <(push_if_requested unit3-distill "$@")
     run scripts/unit3/train_distill.py \
       --output-dir "$OUT/unit3-distill" \
       --run-name unit3-distill \
+      "${push_args[@]}" \
       "$@"
     ;;
   unit3-eval)
@@ -228,9 +286,11 @@ case "$target" in
       "$@"
     ;;
   unit3-distill-env)
+    mapfile -t push_args < <(push_if_requested unit3-distill-env "$@")
     run scripts/unit3/train_distill_env.py \
       --output-dir "$OUT/unit3-distill-env" \
       --run-name unit3-distill-env \
+      "${push_args[@]}" \
       "$@"
     ;;
   unit3-data-first|unit3-data-episodes)
@@ -257,16 +317,20 @@ case "$target" in
       "$@"
     ;;
   unit4-grpo)
+    mapfile -t push_args < <(push_if_requested unit4-grpo "$@")
     run scripts/unit4/train_grpo.py \
       --output-dir "$OUT/unit4-grpo" \
       --run-name unit4-grpo \
+      "${push_args[@]}" \
       "$@"
     ;;
   unit4-sft-grpo)
+    mapfile -t push_args < <(push_if_requested unit4-sft-grpo "$@")
     run scripts/unit4/train_grpo.py \
       --model "$OUT/unit2-sft" \
       --output-dir "$OUT/unit4-sft-grpo" \
       --run-name unit4-sft-grpo \
+      "${push_args[@]}" \
       "$@"
     ;;
   unit4-eval)

@@ -32,8 +32,9 @@ hf jobs uv run \
   --push-to <you>/qwen3-1.7b-distill-env \
   --trackio-space-id <you>/training-agents-course-trackio
 
-On a DGX Spark, `uv run scripts/unit3/train_distill_env.py` from the repo root. Without
---push-to the model stays in --output-dir. See SPARK.md. HF Jobs is unchanged.
+On a DGX Spark, `uv run scripts/unit3/train_distill_env.py` from the repo root. The model is
+written to --output-dir. `--push-to` also uploads it as a private Hub repo. `--push-from`
+uploads a directory that is already on disk and does not train. See SPARK.md. HF Jobs is unchanged.
 """
 
 import argparse
@@ -246,11 +247,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--teacher", type=str, default="Qwen/Qwen3-8B")
     parser.add_argument("--max-steps", type=int, default=150)
     parser.add_argument("--learning-rate", type=float, default=2e-6)
-    parser.add_argument("--push-to", type=str, default=None, help="Private Hub repo for the trained model.")
+    parser.add_argument("--push-to", type=str, default=None, help="Private Hub repo for the trained model. The local --output-dir is still written.")
+    parser.add_argument(
+        "--push-from",
+        type=str,
+        default=None,
+        help="Upload a model directory already written by --output-dir, then exit. Requires --push-to. Does not train.",
+    )
     parser.add_argument("--trackio-space-id", type=str, default=None, help="Trackio Space for the training curves (created private, like the model repo). Off if not set.")
     parser.add_argument("--run-name", type=str, default="unit3-distill-env", help="Name of this run in Trackio.")
     parser.add_argument("--output-dir", type=str, default=None, help="Where to write the model. Default: <model name>-distill-env.")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.push_from and not args.push_to:
+        parser.error("--push-from needs --push-to")
+    return args
 
 
 def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
@@ -277,6 +287,25 @@ def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
         api.upload_file(
             path_or_fileobj=json.dumps(config, indent=2).encode(), path_in_repo="config.json", repo_id=repo_id
         )
+
+
+def push_saved_model(model_dir: str, repo_id: str, base_model: str) -> None:
+    """Upload a checkpoint that is already on disk, then apply the vLLM tokenizer patch."""
+    from pathlib import Path
+
+    from huggingface_hub import HfApi
+
+    path = Path(model_dir)
+    if not (path / "config.json").is_file():
+        raise SystemExit(f"{model_dir} is not a saved model directory")
+    api = HfApi()
+    if not api.repo_exists(repo_id, repo_type="model"):
+        api.create_repo(repo_id, repo_type="model", private=True)
+    elif not api.model_info(repo_id).private:
+        raise RuntimeError(f"{repo_id} exists and is public: not pushing")
+    api.upload_folder(folder_path=str(path), repo_id=repo_id, repo_type="model")
+    make_servable_by_vllm(repo_id, base_model)
+    print(f"[distill] pushed {model_dir} to {repo_id} (private)", flush=True)
 
 
 def build_config(args: argparse.Namespace, vllm_util: float, output_dir: str) -> DistillationConfig:
@@ -309,6 +338,9 @@ def build_config(args: argparse.Namespace, vllm_util: float, output_dir: str) ->
 
 def main() -> None:
     args = parse_args()
+    if args.push_from:
+        push_saved_model(args.push_from, args.push_to, args.model)
+        return
     spark = load_spark()
     if spark:
         spark.cap_cuda_cache()
@@ -347,15 +379,14 @@ def _train(args: argparse.Namespace, vllm_util: float, output_dir: str) -> None:
         args=build_config(args, vllm_util, output_dir),
     )
     trainer.train()
+    trainer.save_model(output_dir)
+    if getattr(trainer, "processing_class", None) is not None:
+        trainer.processing_class.save_pretrained(output_dir)
+    print(f"[distill] saved to {output_dir}", flush=True)
     if args.push_to:
         trainer.push_to_hub(tags=["training-agents-course"])
         make_servable_by_vllm(args.push_to, base_model=args.model)
         print(f"[distill] pushed to {args.push_to} (private)", flush=True)
-    else:
-        trainer.save_model(output_dir)
-        if getattr(trainer, "processing_class", None) is not None:
-            trainer.processing_class.save_pretrained(output_dir)
-        print(f"[distill] saved to {output_dir}", flush=True)
 
 
 if __name__ == "__main__":

@@ -24,8 +24,9 @@ hf jobs uv run \
   --trackio-space-id <you>/training-agents-course-trackio
 
 On a DGX Spark, `uv run scripts/unit2/train_sft.py` from the repo root. `--dataset` may be a
-Hub id or a directory written by generate_traces.py --output. Without --push-to the model
-stays in --output-dir. See SPARK.md.
+Hub id or a directory written by generate_traces.py --output. The model is written to
+--output-dir. `--push-to` also uploads that model as a private Hub repo. `--push-from`
+uploads a directory that is already on disk and does not train. See SPARK.md.
 """
 
 import argparse
@@ -53,16 +54,27 @@ def load_spark():
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="SFT on teacher agent traces.")
     parser.add_argument("--model", type=str, default="Qwen/Qwen3-1.7B")
-    parser.add_argument("--dataset", type=str, required=True, help="Hub dataset id, or a local directory from generate_traces.py --output.")
+    parser.add_argument("--dataset", type=str, default=None, help="Hub dataset id, or a local directory from generate_traces.py --output.")
     parser.add_argument("--output-dir", type=str, default=None, help="Where to write the model. Default: <model name>-sft in the working directory.")
     parser.add_argument("--epochs", type=float, default=2)
     parser.add_argument("--max-steps", type=int, default=None, help="Stop after this many optimizer steps. Default: train for --epochs.")
     parser.add_argument("--learning-rate", type=float, default=None, help="Defaults to 1e-5, or 1e-4 with --lora.")
     parser.add_argument("--lora", action="store_true", help="Train a LoRA adapter (r=16, all linear layers) and push the merged model.")
     parser.add_argument("--run-name", type=str, default="unit2-sft", help="Name of this run in Trackio.")
-    parser.add_argument("--push-to", type=str, default=None, help="Private Hub repo for the trained model.")
+    parser.add_argument("--push-to", type=str, default=None, help="Private Hub repo for the trained model. The local --output-dir is still written.")
+    parser.add_argument(
+        "--push-from",
+        type=str,
+        default=None,
+        help="Upload a model directory already written by --output-dir, then exit. Requires --push-to. Does not train.",
+    )
     parser.add_argument("--trackio-space-id", type=str, default=None, help="Trackio Space for the training curves (created private, like the model repo). Off if not set.")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.push_from and not args.push_to:
+        parser.error("--push-from needs --push-to")
+    if not args.push_from and not args.dataset:
+        parser.error("--dataset is required unless --push-from is set")
+    return args
 
 
 def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
@@ -91,6 +103,23 @@ def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
         )
 
 
+def push_saved_model(model_dir: str, repo_id: str, base_model: str) -> None:
+    """Upload a checkpoint that is already on disk, then apply the vLLM tokenizer patch."""
+    from huggingface_hub import HfApi
+
+    path = Path(model_dir)
+    if not (path / "config.json").is_file():
+        raise SystemExit(f"{model_dir} is not a saved model directory")
+    api = HfApi()
+    if not api.repo_exists(repo_id, repo_type="model"):
+        api.create_repo(repo_id, repo_type="model", private=True)
+    elif not api.model_info(repo_id).private:
+        raise RuntimeError(f"{repo_id} exists and is public: not pushing")
+    api.upload_folder(folder_path=str(path), repo_id=repo_id, repo_type="model")
+    make_servable_by_vllm(repo_id, base_model)
+    print(f"[sft] pushed {model_dir} to {repo_id} (private)", flush=True)
+
+
 def load_traces(dataset_id: str):
     path = Path(dataset_id)
     if path.is_dir():
@@ -103,6 +132,9 @@ def load_traces(dataset_id: str):
 
 def main() -> None:
     args = parse_args()
+    if args.push_from:
+        push_saved_model(args.push_from, args.push_to, args.model)
+        return
     spark = load_spark()
     if spark:
         spark.cap_cuda_cache()
@@ -147,22 +179,27 @@ def main() -> None:
         ),
     )
     trainer.train()
-    if args.push_to and args.lora:
+    if args.lora:
         # Merge the adapter into the base weights, so the evaluation can serve the model with vLLM as is.
         merged = trainer.model.merge_and_unload()
-        merged.push_to_hub(args.push_to, private=True)
-        trainer.processing_class.push_to_hub(args.push_to, private=True)
-        make_servable_by_vllm(args.push_to, base_model=args.model)
-        print(f"[sft] pushed the merged LoRA model to {args.push_to} (private)", flush=True)
-    elif args.push_to:
+        merged.save_pretrained(output_dir)
+        if trainer.processing_class is not None:
+            trainer.processing_class.save_pretrained(output_dir)
+        print(f"[sft] saved the merged LoRA model to {output_dir}", flush=True)
+        if args.push_to:
+            merged.push_to_hub(args.push_to, private=True)
+            trainer.processing_class.push_to_hub(args.push_to, private=True)
+            make_servable_by_vllm(args.push_to, base_model=args.model)
+            print(f"[sft] pushed the merged LoRA model to {args.push_to} (private)", flush=True)
+        return
+    trainer.save_model(output_dir)
+    if trainer.processing_class is not None:
+        trainer.processing_class.save_pretrained(output_dir)
+    print(f"[sft] saved to {output_dir}", flush=True)
+    if args.push_to:
         trainer.push_to_hub(tags=["training-agents-course"])
         make_servable_by_vllm(args.push_to, base_model=args.model)
         print(f"[sft] pushed to {args.push_to} (private)", flush=True)
-    else:
-        trainer.save_model(output_dir)
-        if trainer.processing_class is not None:
-            trainer.processing_class.save_pretrained(output_dir)
-        print(f"[sft] saved to {output_dir}", flush=True)
 
 
 if __name__ == "__main__":

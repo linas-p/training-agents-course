@@ -255,6 +255,41 @@ uv run scripts/unit2/train_sft.py \
 ./scripts/spark/run.sh unit2-sft-local
 ```
 
+Train on the 4-bit traces and keep that checkpoint separate:
+
+```bash
+uv run scripts/unit2/train_sft.py \
+  --dataset outputs/mbpp-teacher-traces-4bit \
+  --output-dir outputs/unit2-sft-4bit \
+  --run-name unit2-sft-4bit
+```
+
+```bash
+./scripts/spark/run.sh unit2-sft-4bit
+```
+
+`--push-to` uploads the saved model as a private Hub repo and still writes `--output-dir`. `--push-from` uploads a directory that is already on disk and does not train.
+
+```bash
+uv run scripts/unit2/train_sft.py \
+  --dataset outputs/mbpp-teacher-traces-4bit \
+  --output-dir outputs/unit2-sft \
+  --run-name unit2-sft \
+  --push-to <you>/unit2-sft-4bit
+```
+
+```bash
+uv run scripts/unit2/train_sft.py \
+  --push-from outputs/unit2-sft \
+  --push-to <you>/unit2-sft-4bit
+```
+
+```bash
+./scripts/spark/run.sh unit2-push-sft-4bit <you>/unit2-sft-4bit
+```
+
+`unit2-push-sft-4bit` uploads `outputs/unit2-sft-4bit` when that directory exists. Otherwise it uploads `outputs/unit2-sft`. The same upload works for the other local checkpoints: `unit2-push-sft`, `unit3-push-distill`, `unit3-push-distill-env`, `unit4-push-grpo`, and `unit4-push-sft-grpo`. `HF_USER=<you>` makes the full training targets pass `--push-to` as well.
+
 Evaluate the base model and the SFT checkpoint in one process. Read the `[compare]` line.
 
 ```bash
@@ -440,4 +475,4 @@ uv run scripts/unit1/evaluate_retention.py \
 - **A fine-tuned model scores far below the base model and its tool calls are broken.** Evaluate again with `--tokenizer Qwen/Qwen3-1.7B`.
 - **Package resolution fails after you edit a pin.** The headers pin the versions the course ran. vLLM 0.35 and the Unit 2 script want different PyTorch builds, on purpose, in different uv environments.
 
-Pushing is still available. Add `--push-to <you>/qwen3-1.7b-sft` (and `--trackio-space-id` when you want the Space). The local directory is still written when `--push-to` is omitted.
+Pushing is still available. Add `--push-to <you>/qwen3-1.7b-sft` (and `--trackio-space-id` when you want the Space). The local directory is written either way. After training, `--push-from outputs/unit2-sft --push-to <you>/unit2-sft-4bit` uploads the saved model.
