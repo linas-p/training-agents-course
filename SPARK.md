@@ -218,7 +218,29 @@ uv run scripts/unit2/generate_traces.py \
 ./scripts/spark/run.sh unit2-traces-smoke-4bit
 ```
 
-`4bit` is NVFP4 weight-only (`--quantization nvfp4_weight_only`). Activations stay bf16. Omit the flag to keep the course bf16 teacher. SFT reads either dataset the same way. Point `--dataset` at `outputs/mbpp-teacher-traces-4bit` when you train on the 4-bit traces.
+`--push-to` uploads the same traces as a private Hub dataset. It can be passed together with `--output`. `--push-from` uploads a directory that is already on disk and does not start the teacher.
+
+```bash
+uv run scripts/unit2/generate_traces.py \
+  --teacher Qwen/Qwen3-32B \
+  --quantization 4bit \
+  --samples-per-problem 4 \
+  --output outputs/mbpp-teacher-traces-4bit \
+  --push-to <you>/mbpp-teacher-traces-4bit
+```
+
+```bash
+uv run scripts/unit2/generate_traces.py \
+  --push-from outputs/mbpp-teacher-traces-4bit \
+  --push-to <you>/mbpp-teacher-traces-4bit
+```
+
+```bash
+HF_USER=<you> ./scripts/spark/run.sh unit2-traces-4bit
+./scripts/spark/run.sh unit2-push-traces-4bit <you>/mbpp-teacher-traces-4bit
+```
+
+`4bit` is NVFP4 weight-only (`--quantization nvfp4_weight_only`). Activations stay bf16. On this GB10 the Spark launcher also passes `--linear-backend b12x`. vLLM's automatic choice here is Marlin, and that kernel's PTX is rejected by driver 580 (`cudaErrorUnsupportedPtxVersion` in `vllm_server.log`). Omit the flag to keep the course bf16 teacher. SFT reads either dataset the same way. Point `--dataset` at `outputs/mbpp-teacher-traces-4bit` when you train on the 4-bit traces.
 
 Train on that local directory:
 

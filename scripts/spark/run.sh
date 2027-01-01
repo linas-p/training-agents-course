@@ -7,7 +7,8 @@
 #   ./scripts/spark/run.sh unit1
 #
 # Extra arguments are appended to the underlying uv command.
-# HF_USER, when set, is only used by the targets that push (none of the defaults push).
+# HF_USER, when set, makes the full trace targets also push a private Hub dataset.
+# Extra arguments are still appended, so --push-to <you>/name overrides that.
 
 set -euo pipefail
 
@@ -32,6 +33,8 @@ Targets:
   unit2-traces-smoke-4bit  same smoke, 4-bit NVFP4 weights
   unit2-traces          full teacher traces, saved to outputs/mbpp-teacher-traces
   unit2-traces-4bit     full traces with 4-bit NVFP4 weights, saved to outputs/mbpp-teacher-traces-4bit
+  unit2-push-traces     upload outputs/mbpp-teacher-traces to <HF_USER>/mbpp-teacher-traces
+  unit2-push-traces-4bit  upload outputs/mbpp-teacher-traces-4bit to <HF_USER>/mbpp-teacher-traces-4bit
   unit2-sft-smoke       1 optimizer step on the published traces
   unit2-sft             2 epochs on the published traces
   unit2-sft-local       2 epochs on outputs/mbpp-teacher-traces
@@ -52,6 +55,7 @@ Targets:
 Environment:
   UV_PYTHON   interpreter for uv (default 3.12)
   OUT         directory for datasets and checkpoints (default ./outputs)
+  HF_USER     Hub user. When set, unit2-traces and unit2-traces-4bit also pass --push-to
   SPARK_VLLM_GPU_MEMORY_UTILIZATION   override the Spark memory fraction
   SPARK_VLLM_ATTENTION_BACKEND       vLLM attention backend (default TRITON_ATTN; auto leaves vLLM's choice)
   SPARK_VLLM_EXTRA_ARGS               extra arguments for vllm serve, such as --enforce-eager
@@ -61,6 +65,22 @@ EOF
 run() {
   echo "+ uv run $*"
   uv run "$@"
+}
+
+# Local trace targets always write --output. When HF_USER is set and the caller
+# did not already pass --push-to, also upload that dataset as a private Hub repo.
+push_traces_if_requested() {
+  local name="$1"
+  shift
+  local arg
+  for arg in "$@"; do
+    if [[ "$arg" == "--push-to" || "$arg" == --push-to=* ]]; then
+      return 0
+    fi
+  done
+  if [[ -n "${HF_USER:-}" ]]; then
+    printf '%s\n' --push-to "$HF_USER/$name"
+  fi
 }
 
 target="${1:-}"
@@ -106,10 +126,12 @@ case "$target" in
       "$@"
     ;;
   unit2-traces)
+    mapfile -t push_args < <(push_traces_if_requested mbpp-teacher-traces "$@")
     run scripts/unit2/generate_traces.py \
       --teacher Qwen/Qwen3-32B \
       --samples-per-problem 4 \
       --output "$OUT/mbpp-teacher-traces" \
+      "${push_args[@]}" \
       "$@"
     ;;
   unit2-traces-smoke-4bit)
@@ -121,11 +143,34 @@ case "$target" in
       "$@"
     ;;
   unit2-traces-4bit)
+    mapfile -t push_args < <(push_traces_if_requested mbpp-teacher-traces-4bit "$@")
     run scripts/unit2/generate_traces.py \
       --teacher Qwen/Qwen3-32B \
       --quantization 4bit \
       --samples-per-problem 4 \
       --output "$OUT/mbpp-teacher-traces-4bit" \
+      "${push_args[@]}" \
+      "$@"
+    ;;
+  unit2-push-traces|unit2-push-traces-4bit)
+    if [[ "$target" == "unit2-push-traces-4bit" ]]; then
+      name=mbpp-teacher-traces-4bit
+    else
+      name=mbpp-teacher-traces
+    fi
+    repo="${1:-}"
+    if [[ -z "$repo" ]]; then
+      if [[ -z "${HF_USER:-}" ]]; then
+        echo "Pass the Hub dataset id, or set HF_USER." >&2
+        exit 1
+      fi
+      repo="$HF_USER/$name"
+    else
+      shift
+    fi
+    run scripts/spark/push_traces.py \
+      --dataset "$OUT/$name" \
+      --push-to "$repo" \
       "$@"
     ;;
   unit2-sft-smoke)

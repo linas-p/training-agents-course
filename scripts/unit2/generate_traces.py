@@ -180,7 +180,7 @@ def stop_local_env(server: subprocess.Popen | None) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Collect teacher traces on MBPP training problems.")
-    parser.add_argument("--teacher", type=str, required=True)
+    parser.add_argument("--teacher", type=str, default=None)
     parser.add_argument(
         "--quantization",
         choices=("none", "4bit"),
@@ -198,14 +198,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-turns", type=int, default=6)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--concurrency", type=int, default=16)
-    parser.add_argument("--push-to", type=str, default=None, help="Private Hub dataset to push the traces to.")
+    parser.add_argument("--push-to", type=str, default=None, help="Private Hub dataset to push the traces to. Can be combined with --output.")
     parser.add_argument("--output", type=str, default=None, help="Directory to save the traces with save_to_disk. For a local run, with or without --push-to.")
+    parser.add_argument(
+        "--push-from",
+        type=str,
+        default=None,
+        help="Upload a directory already written by --output, then exit. Requires --push-to. Does not start the teacher.",
+    )
     parser.add_argument(
         "--first-turn-only",
         action="store_true",
         help="Keep only the task and the teacher's first turn of every attempt, solved or not (a control for Unit 3).",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not args.push_from and not args.teacher:
+        parser.error("--teacher is required unless --push-from is set")
+    return args
 
 
 def load_problems(num_problems: int | None) -> list[dict]:
@@ -306,8 +315,23 @@ def redact(messages: list[dict]) -> list[dict]:
     return json.loads(SECRET_PATTERN.sub("<REDACTED>", text))
 
 
+def push_traces(dataset: Dataset, repo_id: str) -> None:
+    """Push traces after the same secret check the Hub upload has always used."""
+    if any(SECRET_PATTERN.search(json.dumps(row["messages"])) for row in dataset):
+        raise RuntimeError("possible secret in the traces, not pushing")
+    dataset.push_to_hub(repo_id, private=True)
+    print(f"[traces] pushed {len(dataset)} traces to {repo_id} (private)", flush=True)
+
+
 def main() -> None:
     args = parse_args()
+    if args.push_from:
+        if not args.push_to:
+            raise SystemExit("--push-from needs --push-to")
+        from datasets import load_from_disk
+
+        push_traces(load_from_disk(args.push_from), args.push_to)
+        return
     env_server = None
     if args.env_url == "local":
         args.env_url, env_server = start_local_env(max_sessions=args.concurrency)
@@ -350,7 +374,10 @@ def main() -> None:
             with open("vllm_server.log") as f:
                 lines = f.readlines()
             print("".join(l for l in lines if "ERROR" in l or "Error" in l)[-6000:], flush=True)
-            raise RuntimeError(f"vLLM server for {args.teacher} never came up")
+            state = "exited" if server.poll() is not None else "did not answer"
+            raise RuntimeError(
+                f"vLLM server for {args.teacher} {state}. See vllm_server.log for the startup error."
+            )
 
         print(f"[traces] {args.teacher}: {len(problems)} problems x {args.samples_per_problem} samples", flush=True)
         start = time.time()
@@ -393,10 +420,7 @@ def main() -> None:
     )
     if args.push_to:
         # Last check before anything leaves the job: never push agent output that still looks like a secret.
-        if any(SECRET_PATTERN.search(json.dumps(row["messages"])) for row in dataset):
-            raise RuntimeError("possible secret in the traces, not pushing")
-        dataset.push_to_hub(args.push_to, private=True)
-        print(f"[traces] pushed {len(dataset)} traces to {args.push_to} (private)", flush=True)
+        push_traces(dataset, args.push_to)
     if args.output:
         dataset.save_to_disk(args.output)
         print(f"[traces] saved {len(dataset)} traces to {args.output}", flush=True)

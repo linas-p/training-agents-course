@@ -48,6 +48,8 @@ def test_serve_caps_small_and_large_models(monkeypatch):
     )
     assert packed[packed.index("--gpu-memory-utilization") + 1] == "0.35"
     assert packed[packed.index("--max-model-len") + 1] == "8192"
+    assert packed[packed.index("--linear-backend") + 1] == "b12x"
+    assert "--linear-backend" not in large
 
 
 def test_serve_respects_an_explicit_context_length(monkeypatch):

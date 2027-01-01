@@ -105,6 +105,15 @@ def prepare_process() -> None:
     # fraction is what makes the caching allocator actually give memory back.
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+    # FlashInfer and the GB10 NVFP4 kernel look for the local toolkit. The
+    # desktop PATH often has neither nvcc nor ninja.
+    cuda_home = "/usr/local/cuda"
+    if os.path.isdir(cuda_home):
+        os.environ.setdefault("CUDA_HOME", cuda_home)
+        cuda_bin = os.path.join(cuda_home, "bin")
+        path = os.environ.get("PATH", "")
+        if cuda_bin not in path.split(":"):
+            os.environ["PATH"] = cuda_bin + (":" + path if path else "")
 
 
 def cap_cuda_cache() -> None:
@@ -265,6 +274,11 @@ def serve_args(model: str, *, max_model_len_set: bool, quantized_4bit: bool = Fa
         # Before SPARK_VLLM_EXTRA_ARGS, so an explicit extra --attention-backend wins.
         extra += ["--attention-backend", backend]
         print(f"[spark] vLLM attention backend: {backend}", flush=True)
+    if quantized_4bit:
+        # vLLM's auto choice on SM 12.1 is Marlin, and that build's PTX is
+        # rejected by driver 580. b12x is the NVFP4 kernel this GB10 can run.
+        extra += ["--linear-backend", "b12x"]
+        print("[spark] vLLM linear backend: b12x", flush=True)
     extra_args = os.environ.get("SPARK_VLLM_EXTRA_ARGS", "").strip()
     if extra_args:
         extra += shlex.split(extra_args)
