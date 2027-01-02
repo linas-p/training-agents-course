@@ -48,6 +48,25 @@ The hands-on commands in the course launch Hugging Face Jobs on a discrete L4, A
 
 `./scripts/spark/run.sh` with no arguments lists every exercise: the Unit 1 baseline, trace generation, SFT, distillation, GRPO and the evaluations.
 
+Local training writes the checkpoint under `outputs/`. Upload a saved model to the Hugging Face Hub with `--push-to` during the run, or with `--push-from` after it. Both create a private repo. The Unit 3 Spark checkpoint is `outputs/unit3-distill-spark`:
+
+```bash
+uv run scripts/unit3/train_distill.py \
+  --output-dir outputs/unit3-distill-spark \
+  --run-name unit3-distill \
+  --push-to <you>/qwen3-1.7b-distill
+```
+
+```bash
+uv run scripts/unit3/train_distill.py \
+  --push-from outputs/unit3-distill-spark \
+  --push-to <you>/qwen3-1.7b-distill
+```
+
+```bash
+./scripts/spark/run.sh unit3-push-distill <you>/qwen3-1.7b-distill
+```
+
 ## Preview locally
 
 ```bash

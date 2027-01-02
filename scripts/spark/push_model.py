@@ -11,8 +11,8 @@ The training scripts can push in the same run with --push-to. Use this after the
 checkpoint is already on disk:
 
     uv run scripts/spark/push_model.py \
-      --model-dir outputs/unit2-sft \
-      --push-to linas-p/unit2-sft-4bit
+      --model-dir outputs/unit3-distill-spark \
+      --push-to linas-p/qwen3-1.7b-distill
 """
 
 import argparse
@@ -58,7 +58,7 @@ def make_servable_by_vllm(repo_id: str, base_model: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Push a local model directory to the Hugging Face Hub.")
     parser.add_argument("--model-dir", required=True, help="Directory written by a training script's --output-dir.")
-    parser.add_argument("--push-to", required=True, help="Private Hub model id, for example <you>/unit2-sft-4bit.")
+    parser.add_argument("--push-to", required=True, help="Private Hub model id, for example <you>/qwen3-1.7b-distill.")
     parser.add_argument("--base-model", default="Qwen/Qwen3-1.7B", help="Base model whose tokenizer files vLLM expects.")
     args = parser.parse_args()
 

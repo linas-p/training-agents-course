@@ -45,7 +45,7 @@ Targets:
   unit2-eval            base model vs outputs/unit2-sft
   unit3-distill-smoke   1 distillation step
   unit3-distill         150 steps, Qwen3-8B teacher, first turn
-  unit3-push-distill    upload outputs/unit3-distill to <HF_USER>/unit3-distill
+  unit3-push-distill    upload outputs/unit3-distill, or outputs/unit3-distill-spark, to <HF_USER>/qwen3-1.7b-distill
   unit3-eval            base model vs outputs/unit3-distill
   unit3-distill-env     whole-episode distillation, 150 steps
   unit3-push-distill-env  upload outputs/unit3-distill-env to <HF_USER>/unit3-distill-env
@@ -233,7 +233,13 @@ case "$target" in
           name=unit2-sft
         fi
         ;;
-      unit3-push-distill) name=unit3-distill ;;
+      unit3-push-distill)
+        if [[ -f "$OUT/unit3-distill/config.json" ]]; then
+          name=unit3-distill
+        else
+          name=unit3-distill-spark
+        fi
+        ;;
       unit3-push-distill-env) name=unit3-distill-env ;;
       unit4-push-grpo) name=unit4-grpo ;;
       unit4-push-sft-grpo) name=unit4-sft-grpo ;;
@@ -246,6 +252,8 @@ case "$target" in
       fi
       if [[ "$target" == "unit2-push-sft-4bit" ]]; then
         repo="$HF_USER/unit2-sft-4bit"
+      elif [[ "$target" == "unit3-push-distill" ]]; then
+        repo="$HF_USER/qwen3-1.7b-distill"
       else
         repo="$HF_USER/$name"
       fi
@@ -271,7 +279,7 @@ case "$target" in
       "$@"
     ;;
   unit3-distill)
-    mapfile -t push_args < <(push_if_requested unit3-distill "$@")
+    mapfile -t push_args < <(push_if_requested qwen3-1.7b-distill "$@")
     run scripts/unit3/train_distill.py \
       --output-dir "$OUT/unit3-distill" \
       --run-name unit3-distill \

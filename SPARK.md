@@ -319,6 +319,27 @@ uv run scripts/unit3/train_distill.py \
 ./scripts/spark/run.sh unit3-distill
 ```
 
+`--push-to` uploads the saved model as a private Hub repo and still writes `--output-dir`. `--push-from` uploads a directory that is already on disk and does not train. A Spark run can keep the checkpoint in `outputs/unit3-distill-spark`.
+
+```bash
+uv run scripts/unit3/train_distill.py \
+  --output-dir outputs/unit3-distill-spark \
+  --run-name unit3-distill \
+  --push-to <you>/qwen3-1.7b-distill
+```
+
+```bash
+uv run scripts/unit3/train_distill.py \
+  --push-from outputs/unit3-distill-spark \
+  --push-to <you>/qwen3-1.7b-distill
+```
+
+```bash
+./scripts/spark/run.sh unit3-push-distill <you>/qwen3-1.7b-distill
+```
+
+`unit3-push-distill` uploads `outputs/unit3-distill` when that directory contains a checkpoint. Otherwise it uploads `outputs/unit3-distill-spark`.
+
 One step:
 
 ```bash
@@ -475,4 +496,4 @@ uv run scripts/unit1/evaluate_retention.py \
 - **A fine-tuned model scores far below the base model and its tool calls are broken.** Evaluate again with `--tokenizer Qwen/Qwen3-1.7B`.
 - **Package resolution fails after you edit a pin.** The headers pin the versions the course ran. vLLM 0.35 and the Unit 2 script want different PyTorch builds, on purpose, in different uv environments.
 
-Pushing is still available. Add `--push-to <you>/qwen3-1.7b-sft` (and `--trackio-space-id` when you want the Space). The local directory is written either way. After training, `--push-from outputs/unit2-sft --push-to <you>/unit2-sft-4bit` uploads the saved model.
+Pushing is still available. Add `--push-to <you>/qwen3-1.7b-sft` (and `--trackio-space-id` when you want the Space). The local directory is written either way. After training, `--push-from` uploads the saved model, for example `--push-from outputs/unit3-distill-spark --push-to <you>/qwen3-1.7b-distill`.
