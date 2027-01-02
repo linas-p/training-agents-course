@@ -307,7 +307,7 @@ To compare two checkpoints, add the second directory to `--models`.
 
 ## Unit 3 — distillation
 
-First turn, the hands-on run (150 steps, teacher Qwen3-8B):
+First turn, the hands-on run (150 steps, teacher Qwen3-8B). Qwen3-32B is also selectable. `--quantization 4bit` loads that teacher in 4-bit so it fits next to the student:
 
 ```bash
 uv run scripts/unit3/train_distill.py \
@@ -317,6 +317,18 @@ uv run scripts/unit3/train_distill.py \
 
 ```bash
 ./scripts/spark/run.sh unit3-distill
+```
+
+```bash
+uv run scripts/unit3/train_distill.py \
+  --teacher Qwen/Qwen3-32B \
+  --quantization 4bit \
+  --output-dir outputs/unit3-distill-32b-4bit \
+  --run-name unit3-distill-32b-4bit
+```
+
+```bash
+./scripts/spark/run.sh unit3-distill-32b-4bit
 ```
 
 `--push-to` uploads the saved model as a private Hub repo and still writes `--output-dir`. `--push-from` uploads a directory that is already on disk and does not train. A Spark run can keep the checkpoint in `outputs/unit3-distill-spark`.

@@ -5,6 +5,7 @@
 #     "transformers==5.25.1",
 #     "datasets==5.2.0",
 #     "trackio==0.47.0",
+#     "bitsandbytes==0.51.0",
 # ]
 # ///
 
@@ -18,7 +19,8 @@ towards the teacher's, on the student's own generations. The tool is never run
 (`max_tool_calling_iterations=0`), so training stops at the first turn.
 
 The teacher runs in the same process at every step, so it has to fit next to the student: Qwen3-8B
-here, which shares Qwen3-1.7B's tokenizer.
+here, which shares Qwen3-1.7B's tokenizer. `--teacher Qwen/Qwen3-32B --quantization 4bit` loads
+that larger teacher in 4-bit so it can sit next to the student on a DGX Spark.
 
 hf jobs uv run \
   --flavor a100-large \
@@ -30,7 +32,8 @@ hf jobs uv run \
 
 On a DGX Spark, `uv run scripts/unit3/train_distill.py` from the repo root. The model is
 written to --output-dir. `--push-to` also uploads it as a private Hub repo. `--push-from`
-uploads a directory that is already on disk and does not train. See SPARK.md. HF Jobs is unchanged.
+uploads a directory that is already on disk and does not train. `--quantization 4bit` loads
+the teacher in 4-bit. See SPARK.md. HF Jobs is unchanged.
 """
 
 import argparse
@@ -87,7 +90,16 @@ def run_python(code: str) -> str:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="On-policy distillation on the first turn of the coding agent.")
     parser.add_argument("--model", type=str, default="Qwen/Qwen3-1.7B")
-    parser.add_argument("--teacher", type=str, default="Qwen/Qwen3-8B")
+    parser.add_argument("--teacher", type=str, default="Qwen/Qwen3-8B", help="Teacher model id. Qwen/Qwen3-32B shares the student's vocabulary.")
+    parser.add_argument(
+        "--quantization",
+        choices=("none", "4bit"),
+        default="none",
+        help=(
+            "Teacher weights. `none` loads the checkpoint dtype (bf16). "
+            "`4bit` loads the teacher with bitsandbytes NF4, which is the Spark path for Qwen/Qwen3-32B."
+        ),
+    )
     parser.add_argument("--max-steps", type=int, default=150)
     parser.add_argument("--learning-rate", type=float, default=2e-6)
     parser.add_argument("--push-to", type=str, default=None, help="Private Hub repo for the trained model. The local --output-dir is still written.")
@@ -161,6 +173,18 @@ def main() -> None:
         spark.cap_cuda_cache()
     vllm_util = spark.colocate_utilization(0.25) if spark else 0.25
     output_dir = args.output_dir or (args.model.split("/")[-1].lower() + "-distill")
+    teacher_kwargs = {"dtype": "bfloat16"}
+    if args.quantization == "4bit":
+        import torch
+        from transformers import BitsAndBytesConfig
+
+        teacher_kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_use_double_quant=True,
+        )
+        print(f"[distill] teacher {args.teacher}: 4bit (bitsandbytes nf4)", flush=True)
 
     # Same training problems as Units 2, 4 and 5: MBPP `full` train + validation.
     dataset = concatenate_datasets(
@@ -183,7 +207,7 @@ def main() -> None:
         args=DistillationConfig(
             output_dir=output_dir,
             model_init_kwargs={"dtype": "bfloat16"},
-            teacher_model_init_kwargs={"dtype": "bfloat16"},
+            teacher_model_init_kwargs=teacher_kwargs,
             max_tool_calling_iterations=0,
             chat_template_kwargs={"enable_thinking": False},
             use_vllm=True,

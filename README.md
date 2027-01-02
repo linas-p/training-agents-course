@@ -67,6 +67,20 @@ uv run scripts/unit3/train_distill.py \
 ./scripts/spark/run.sh unit3-push-distill <you>/qwen3-1.7b-distill
 ```
 
+The default teacher is Qwen3-8B. Qwen3-32B can be selected instead. `--quantization 4bit` loads that teacher in 4-bit, which is the Spark path that fits next to the student:
+
+```bash
+uv run scripts/unit3/train_distill.py \
+  --teacher Qwen/Qwen3-32B \
+  --quantization 4bit \
+  --output-dir outputs/unit3-distill-32b-4bit \
+  --run-name unit3-distill-32b-4bit
+```
+
+```bash
+./scripts/spark/run.sh unit3-distill-32b-4bit
+```
+
 ## Preview locally
 
 ```bash

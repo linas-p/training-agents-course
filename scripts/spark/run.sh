@@ -45,6 +45,7 @@ Targets:
   unit2-eval            base model vs outputs/unit2-sft
   unit3-distill-smoke   1 distillation step
   unit3-distill         150 steps, Qwen3-8B teacher, first turn
+  unit3-distill-32b-4bit  150 steps, Qwen3-32B teacher in 4-bit, saved to outputs/unit3-distill-32b-4bit
   unit3-push-distill    upload outputs/unit3-distill, or outputs/unit3-distill-spark, to <HF_USER>/qwen3-1.7b-distill
   unit3-eval            base model vs outputs/unit3-distill
   unit3-distill-env     whole-episode distillation, 150 steps
@@ -283,6 +284,16 @@ case "$target" in
     run scripts/unit3/train_distill.py \
       --output-dir "$OUT/unit3-distill" \
       --run-name unit3-distill \
+      "${push_args[@]}" \
+      "$@"
+    ;;
+  unit3-distill-32b-4bit)
+    mapfile -t push_args < <(push_if_requested qwen3-1.7b-distill "$@")
+    run scripts/unit3/train_distill.py \
+      --teacher Qwen/Qwen3-32B \
+      --quantization 4bit \
+      --output-dir "$OUT/unit3-distill-32b-4bit" \
+      --run-name unit3-distill-32b-4bit \
       "${push_args[@]}" \
       "$@"
     ;;
